@@ -202,6 +202,7 @@ export class LiveSession {
                   status: windowsContext.status,
                   projects: Object.keys(windowsContext.catalog?.projects ?? {}),
                   apps: (windowsContext.catalog?.apps ?? []).map((a) => a.label),
+                  total_discovered: windowsContext.catalog?.total_discovered,
                 }
               : undefined,
             localTimeIso: new Date().toISOString(),

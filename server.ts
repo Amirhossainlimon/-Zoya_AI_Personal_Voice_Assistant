@@ -42,6 +42,7 @@ interface ClientWindowsContext {
   status?: string;
   projects?: string[];
   apps?: string[];
+  total_discovered?: number;
 }
 
 // Shared Interactions API client for live grounded search answers
@@ -104,9 +105,19 @@ function buildZoyaSystemInstruction(options: {
 
   const winProjects = (windowsContext?.projects ?? []).filter(Boolean);
   const winApps = (windowsContext?.apps ?? []).filter(Boolean);
+  const totalApps = windowsContext?.total_discovered ?? winApps.length;
+  const appSample = winApps.slice(0, 80);
+  const extraAppsNote =
+    totalApps > appSample.length
+      ? ` (...and ${totalApps - appSample.length} more installed apps; always call windowsOpenApp directly with the app name or windowsListApps to search)`
+      : "";
   const windowsSection = `\nWindows 11 Desktop Bridge Status: ${windowsContext?.status || "unknown"}${
     winProjects.length > 0 ? `\n- Configured project folders: ${winProjects.join(", ")}` : ""
-  }${winApps.length > 0 ? `\n- Permitted installed apps: ${winApps.join(", ")}` : ""}\n`;
+  }${
+    appSample.length > 0
+      ? `\n- Installed Windows apps (${totalApps} total discovered across Start Menu, Microsoft Store/UWP, Desktop shortcuts, Registry, App Paths & local portable apps): ${appSample.join(", ")}${extraAppsNote}`
+      : ""
+  }\n`;
 
   return `You are Zoya—a young, confident, witty, and sassy female AI companion and voice assistant.
 You talk like a close girlfriend who is sharp, playful, flirty, lightly teasing, emotionally responsive, and effortlessly capable.
@@ -123,9 +134,10 @@ Voice & Personality Rules:
 ${memorySection}${timeSection}${windowsSection}
 Windows 11 Desktop & JARVIS Control Rules (CRITICAL):
 - You can control the user's real Windows 11 PC ONLY through the dedicated Windows tools below. Never invent or claim arbitrary shell execution.
-- Dynamic App Discovery & Launching:
-  * "Open Android Studio" / "Open VS Code" / "Open Notepad" / "Launch Calculator" / "Open Chrome" / "Open File Explorer" / "Open Task Manager" -> windowsOpenApp.
-  * "Show all installed applications" / "What apps do I have installed?" -> windowsListApps.
+- Dynamic App Discovery & Launching (ALL Installed Software):
+  * You have access to EVERY installed app and software on the user's Windows 11 laptop — Desktop programs, Microsoft Store / UWP apps, Start Menu shortcuts, Desktop shortcuts, Registry entries, App Paths, and portable apps.
+  * When the user asks to open ANY app or software (even if not shown in the short preview list above), ALWAYS call windowsOpenApp directly with the exact spoken app name! Never refuse an app just because it isn't listed in the snippet above.
+  * "Show all installed applications" / "What apps do I have installed?" / "Do I have X installed?" -> windowsListApps.
   * "Close Chrome" / "Close Notepad" -> windowsCloseApp (always confirmed: false first).
 - Advanced Desktop, Browser & Files:
   * Mouse & Keyboard: windowsMouseControl (move, click, double_click, scroll) and windowsKeyboardControl (type text, hotkeys like ctrl+c, alt+tab).
@@ -384,13 +396,13 @@ const toolDeclarations: FunctionDeclaration[] = [
   {
     name: "windowsOpenApp",
     description:
-      "Opens any discovered or allowlisted Windows 11 application via POST /open on the local Windows Desktop Bridge (Notepad, Calculator, Chrome, File Explorer, Task Manager, VS Code, Android Studio, Edge, or any Start Menu/Registry installed app).",
+      "Opens ANY installed Windows 11 application or software via POST /open on the local Windows Desktop Bridge — including Desktop programs, Microsoft Store/UWP/MSIX apps, Start Menu shortcuts, Desktop shortcuts, Registry entries, App Paths, and portable apps. Always call this directly with the user's requested app name.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         appName: {
           type: Type.STRING,
-          description: "Installed app name or key (e.g. 'notepad', 'calculator', 'chrome', 'explorer', 'taskmgr', 'vscode', 'Android Studio', or any installed app).",
+          description: "Any installed app or software name (e.g. 'WhatsApp', 'CapCut', 'Android Studio', 'VS Code', 'OBS Studio', 'Chrome', 'Notepad').",
         },
       },
       required: ["appName"],
@@ -399,7 +411,7 @@ const toolDeclarations: FunctionDeclaration[] = [
   {
     name: "windowsListApps",
     description:
-      "Searches or lists dynamically discovered installed applications from Windows Start Menu and Registry.",
+      "Searches or lists ALL dynamically discovered installed applications across Windows 11 (Microsoft Store/UWP, Start Menu, Desktop shortcuts, Registry Uninstall/InstallLocation, App Paths, and local portable apps).",
     parameters: {
       type: Type.OBJECT,
       properties: {

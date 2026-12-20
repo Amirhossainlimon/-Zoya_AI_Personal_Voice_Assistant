@@ -31,8 +31,15 @@ export interface WindowsSystemInfo {
 }
 
 export interface WindowsCatalog {
-  apps: Array<{ key: string; label: string; category?: string }>;
+  apps: Array<{
+    key: string;
+    label: string;
+    category?: string;
+    launch_type?: string;
+    source?: string;
+  }>;
   total_discovered?: number;
+  source_counts?: Record<string, number>;
   projects: Record<string, string>;
   utilities: string[];
 }
@@ -43,6 +50,7 @@ export interface DiscoveredWindowsApp {
   executable: string;
   category: string;
   source: string;
+  launch_type?: string;
   running: boolean;
 }
 
@@ -416,6 +424,7 @@ export async function fetchWindowsCatalog(): Promise<WindowsCatalog | null> {
   return {
     apps,
     total_discovered: res.data.total_discovered,
+    source_counts: res.data.source_counts,
     projects: res.data.projects ?? {},
     utilities: res.data.utilities ?? [],
   };
@@ -429,6 +438,8 @@ export async function fetchDiscoveredApps(
   apps: DiscoveredWindowsApp[];
   categories: string[];
   count: number;
+  total?: number;
+  source_counts?: Record<string, number>;
 } | null> {
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
@@ -439,7 +450,9 @@ export async function fetchDiscoveredApps(
     apps: DiscoveredWindowsApp[];
     categories: string[];
     count: number;
-  }>(`/apps/discovered${qs}`, { timeoutMs: 3500 });
+    total?: number;
+    source_counts?: Record<string, number>;
+  }>(`/apps/discovered${qs}`, { timeoutMs: 8000 });
   if (!res.ok || !res.data?.ok) return null;
 
   // Keep discovered allowlist synced in memory for dynamic voice launches
@@ -587,40 +600,42 @@ export async function openAllowedWindowsApp(
   blockedByAllowlist?: boolean;
   data?: Record<string, unknown>;
 }> {
-  // Ensure discovered catalog is loaded if bridge is connected and custom list is empty
-  if (catalogCustomApps.length === 0) {
-    await fetchWindowsCatalog().catch(() => null);
-  }
-
-  const resolved = resolveAllowedWindowsApp(rawAppName);
-  if (!resolved) {
-    const clean = rawAppName.trim() || "(empty)";
+  const cleanInput = rawAppName.trim();
+  if (!cleanInput) {
     return {
       ok: false,
-      label: `Not found: ${clean}`,
+      label: "No app specified",
       blockedByAllowlist: true,
-      message: `'${clean}' was not found in Zoya's discovered or allowlisted Windows applications.`,
+      message: "Please specify an installed Windows application name to open.",
     };
   }
 
-  let lastError = `Failed to open ${resolved.label}.`;
+  // Prefer matched aliases first, but ALWAYS forward unknown names to the
+  // Windows Bridge so all 7 discovery sources (incl. Store/UWP & Desktop) work.
+  const resolved = resolveAllowedWindowsApp(cleanInput);
+  const displayLabel = resolved?.label ?? cleanInput;
+  const candidateNames = resolved
+    ? Array.from(new Set([...resolved.apiAppNames, cleanInput]))
+    : [cleanInput];
+
+  let lastError = `Failed to open ${displayLabel}.`;
   let needsPairing = false;
   let bridgeOffline = false;
 
-  for (const candidateName of resolved.apiAppNames) {
+  for (const candidateName of candidateNames) {
     let endpointUsed = "/open";
     let res = await fetchBridgeJson<Record<string, unknown>>(endpointUsed, {
       method: "POST",
       body: { app_name: candidateName },
-      timeoutMs: 5000,
+      timeoutMs: 8000,
     });
 
-    if (res.status === 404) {
+    if (res.status === 404 && !res.data?.detail) {
       endpointUsed = "/apps/open";
       res = await fetchBridgeJson<Record<string, unknown>>(endpointUsed, {
         method: "POST",
         body: { app_name: candidateName },
-        timeoutMs: 5000,
+        timeoutMs: 8000,
       });
     }
 
@@ -640,13 +655,17 @@ export async function openAllowedWindowsApp(
     }
 
     if (res.ok && !isPayloadFailure(res.data)) {
+      const openedName =
+        typeof res.data?.app === "string" && res.data.app.trim()
+          ? res.data.app.trim()
+          : displayLabel;
       const msg = extractApiMessage(
         res.data,
-        `Launched ${resolved.label} via POST ${endpointUsed}.`
+        `Launched ${openedName} via POST ${endpointUsed}.`
       );
       return {
         ok: true,
-        label: `Opened ${resolved.label}`,
+        label: `Opened ${openedName}`,
         appName: candidateName,
         endpoint: endpointUsed,
         message: msg,
@@ -671,8 +690,8 @@ export async function openAllowedWindowsApp(
 
   return {
     ok: false,
-    label: `Couldn't open ${resolved.label}`,
-    appName: resolved.apiAppNames[0],
+    label: `Couldn't open ${displayLabel}`,
+    appName: candidateNames[0],
     endpoint: "/open",
     bridgeOffline,
     needsPairing,
@@ -849,18 +868,28 @@ export async function executeWindowsToolAsync(
         emitFeedback(false, "App discovery failed", error, { endpoint: "/apps/discovered" });
         return { success: false, error };
       }
-      emitFeedback(true, `Found ${data.count} installed apps`, q ? `Filter: ${q}` : "Catalog loaded", {
-        endpoint: "/apps/discovered",
-      });
+      emitFeedback(
+        true,
+        `Found ${data.count} installed apps`,
+        q ? `Filter: ${q}` : `Total on PC: ${data.total ?? data.count}`,
+        { endpoint: "/apps/discovered" }
+      );
       return {
         success: true,
         count: data.count,
+        total: data.total ?? data.count,
+        source_counts: data.source_counts,
         categories: data.categories,
-        apps: data.apps.slice(0, 35).map((a) => ({
+        apps: data.apps.slice(0, 120).map((a) => ({
           name: a.name,
           category: a.category,
+          source: a.source,
+          launch_type: a.launch_type,
           running: a.running,
         })),
+        ...(data.apps.length > 120
+          ? { truncated: true, remaining: data.apps.length - 120 }
+          : {}),
       };
     }
 

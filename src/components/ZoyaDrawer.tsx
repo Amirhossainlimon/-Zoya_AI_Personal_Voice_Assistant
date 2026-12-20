@@ -248,6 +248,7 @@ export function ZoyaDrawer({
   // Apps & Dev filtering
   const [appQuery, setAppQuery] = useState("");
   const [appCategory, setAppCategory] = useState("all");
+  const [showAllApps, setShowAllApps] = useState(false);
   const [scanningApps, setScanningApps] = useState(false);
   const [selectedDevProject, setSelectedDevProject] = useState("");
   const [selectedDevCmd, setSelectedDevCmd] = useState("git_status");
@@ -284,10 +285,37 @@ export function ZoyaDrawer({
         !q ||
         app.name.toLowerCase().includes(q) ||
         app.key.toLowerCase().includes(q) ||
-        app.category.toLowerCase().includes(q);
+        app.category.toLowerCase().includes(q) ||
+        app.source.toLowerCase().includes(q) ||
+        app.executable.toLowerCase().includes(q);
       return catOk && textOk;
     });
   }, [discoveredApps, appQuery, appCategory]);
+
+  const appSourceSummary = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const app of discoveredApps) {
+      const key = (app.source || "other").toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    const labels: Record<string, string> = {
+      store_uwp: "Store",
+      start_apps: "Start Apps",
+      uwp: "Store",
+      start_menu: "Start Menu",
+      desktop: "Desktop",
+      registry: "Registry",
+      app_paths: "App Paths",
+      local_programs: "Local",
+      builtin: "Built-in",
+      config: "Custom",
+      custom: "Custom",
+    };
+    return Object.entries(counts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, n]) => `${labels[k] ?? k}: ${n}`)
+      .join(" · ");
+  }, [discoveredApps]);
 
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -978,10 +1006,16 @@ export function ZoyaDrawer({
                         type="text"
                         value={appQuery}
                         onChange={(e) => setAppQuery(e.target.value)}
-                        placeholder="Search discovered Windows apps (e.g. Android Studio, Chrome)..."
+                        placeholder="Search all installed apps (Store, Start Menu, Desktop, Registry)..."
                         className="w-full rounded-xl border border-white/10 bg-black/30 py-2 pl-8 pr-3 text-xs text-white placeholder:text-violet-200/35 focus:border-violet-400/50 focus:outline-none"
                       />
                     </div>
+
+                    {discoveredApps.length > 0 && appSourceSummary && (
+                      <p className="text-[10px] text-violet-200/55">
+                        {appSourceSummary}
+                      </p>
+                    )}
 
                     {appCategories.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
@@ -1003,49 +1037,94 @@ export function ZoyaDrawer({
                     )}
 
                     {discoveredApps.length > 0 ? (
-                      <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                        {filteredApps.slice(0, 60).map((app) => (
-                          <div
-                            key={`${app.key}_${app.executable}`}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <p className="truncate text-xs font-semibold text-white">
-                                  {app.name}
-                                </p>
-                                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-violet-200/75">
-                                  {app.category}
-                                </span>
-                                {app.running && (
-                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                                )}
-                              </div>
-                              <p className="truncate text-[10px] text-violet-200/50 font-mono-tabular">
-                                {app.executable}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => void onOpenAllowedApp(app.key)}
-                                className="cursor-pointer rounded-lg bg-violet-500/25 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500/40"
+                      <div className="space-y-2">
+                        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                          {(showAllApps || appQuery.trim() || appCategory !== "all"
+                            ? filteredApps
+                            : filteredApps.slice(0, 100)
+                          ).map((app) => {
+                            const srcBadge =
+                              app.launch_type === "uwp" ||
+                              app.source === "store_uwp"
+                                ? "Store"
+                                : app.source === "start_apps"
+                                  ? "Start"
+                                  : app.source === "start_menu"
+                                    ? "Start"
+                                    : app.source === "desktop"
+                                      ? "Desktop"
+                                      : app.source === "registry"
+                                        ? "Registry"
+                                        : app.source === "app_paths"
+                                          ? "Path"
+                                          : app.source === "local_programs"
+                                            ? "Local"
+                                            : app.source === "builtin"
+                                              ? "Built-in"
+                                              : app.source === "config"
+                                                ? "Custom"
+                                                : app.source;
+                            return (
+                              <div
+                                key={`${app.key}_${app.executable}`}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
                               >
-                                Open
-                              </button>
-                              {app.running && (
-                                <button
-                                  type="button"
-                                  onClick={() => onCloseAllowedApp(app.key)}
-                                  title="Close app (asks confirmation)"
-                                  className="cursor-pointer rounded-lg border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25"
-                                >
-                                  <Square className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="truncate text-xs font-semibold text-white">
+                                      {app.name}
+                                    </p>
+                                    <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-violet-200/75">
+                                      {app.category}
+                                    </span>
+                                    {srcBadge && (
+                                      <span className="shrink-0 rounded border border-violet-400/20 bg-violet-500/10 px-1.5 py-0.5 text-[9px] text-violet-200/80">
+                                        {srcBadge}
+                                      </span>
+                                    )}
+                                    {app.running && (
+                                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                                    )}
+                                  </div>
+                                  <p className="truncate text-[10px] text-violet-200/50 font-mono-tabular">
+                                    {app.executable}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void onOpenAllowedApp(app.key)}
+                                    className="cursor-pointer rounded-lg bg-violet-500/25 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500/40"
+                                  >
+                                    Open
+                                  </button>
+                                  {app.running && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onCloseAllowedApp(app.key)}
+                                      title="Close app (asks confirmation)"
+                                      className="cursor-pointer rounded-lg border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25"
+                                    >
+                                      <Square className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {!showAllApps &&
+                          !appQuery.trim() &&
+                          appCategory === "all" &&
+                          filteredApps.length > 100 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllApps(true)}
+                              className="w-full cursor-pointer rounded-xl border border-white/10 bg-white/[0.04] py-1.5 text-[11px] font-medium text-violet-200 hover:bg-white/10"
+                            >
+                              Show all {filteredApps.length} installed apps
+                            </button>
+                          )}
                       </div>
                     ) : (
                       <div className="grid grid-cols-2 gap-2">

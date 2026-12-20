@@ -14,7 +14,7 @@ from collections import deque
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Literal, Optional
+from typing import Any, Deque, Dict, List, Literal, Optional, Tuple
 
 import psutil
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -181,6 +181,20 @@ APP_ALIASES: Dict[str, str] = {
     "task manager": "taskmgr",
     "task_manager": "taskmgr",
     "taskmgr": "taskmgr",
+    "ms word": "word",
+    "microsoft word": "word",
+    "ms excel": "excel",
+    "microsoft excel": "excel",
+    "ms powerpoint": "powerpoint",
+    "microsoft powerpoint": "powerpoint",
+    "ppt": "powerpoint",
+    "vs": "visual_studio",
+    "obs": "obs_studio",
+    "telegram desktop": "telegram",
+    "whatsapp desktop": "whatsapp",
+    "windows terminal": "terminal",
+    "cmd": "command_prompt",
+    "ps": "powershell",
 }
 
 UTILITY_ALLOWLIST: Dict[str, Dict[str, Any]] = {
@@ -381,33 +395,103 @@ def find_executable(candidates: List[str]) -> Optional[str]:
 
 def infer_app_category(name: str, exe_path: str) -> str:
     text = f"{name} {exe_path}".lower()
-    if any(k in text for k in ("code", "studio", "android", "git", "python", "node", "docker", "postman", "terminal", "pycharm", "intellij", "flutter", "sdk", "powershell")):
+    if any(k in text for k in ("code", "studio", "android", "git", "python", "node", "docker", "postman", "terminal", "pycharm", "intellij", "flutter", "sdk", "powershell", "cursor", "windsurf", "laragon", "xampp", "composer", "wsl", "vscode", "sublime", "webstorm", "goland", "rider", "mysql", "pgadmin", "dbeaver", "mongodb", "insomnia", "vmware", "virtualbox", "figma")):
         return "Development"
-    if any(k in text for k in ("chrome", "edge", "firefox", "brave", "opera", "browser")):
+    if any(k in text for k in ("chrome", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "tor", "browser")):
         return "Browsers"
-    if any(k in text for k in ("discord", "slack", "teams", "zoom", "whatsapp", "telegram")):
+    if any(k in text for k in ("discord", "slack", "teams", "zoom", "whatsapp", "telegram", "messenger", "skype", "signal", "viber", "imo", "meet", "mail", "outlook", "thunderbird")):
         return "Communication"
-    if any(k in text for k in ("spotify", "vlc", "media", "obs", "music", "video")):
+    if any(k in text for k in ("spotify", "vlc", "media", "obs", "music", "video", "capcut", "premiere", "photoshop", "illustrator", "after effects", "audacity", "blender", "davinci", "canva", "filmora", "kmplayer", "potplayer", "netflix", "clipchamp", "photos", "camera", "sound recorder", "plex")):
         return "Media"
-    if any(k in text for k in ("notepad", "word", "excel", "powerpoint", "notion", "obsidian", "office")):
+    if any(k in text for k in ("steam", "epic games", "xbox", "riot", "valorant", "minecraft", "ubisoft", "origin", "battle.net", "ea ", "game", "nvidia", "geforce")):
+        return "Gaming"
+    if any(k in text for k in ("notepad", "word", "excel", "powerpoint", "notion", "obsidian", "office", "acrobat", "pdf", "foxit", "onedrive", "google drive", "dropbox", "todo", "onenote", "libreoffice", "wps", "evernote")):
         return "Productivity"
-    if any(k in text for k in ("explorer", "taskmgr", "settings", "control", "mmc", "regedit")):
+    if any(k in text for k in ("explorer", "taskmgr", "settings", "control", "mmc", "regedit", "store", "defender", "security", "powertoys", "snipping", "calculator", "paint", "clock", "phone link", "device manager", "disk", "system", "windows")):
         return "System"
     return "Utilities"
+
+
+_SKIP_NAME_TOKENS = (
+    "uninstall",
+    "unins000",
+    "readme",
+    "read me",
+    "license",
+    "release notes",
+    "documentation",
+    "manual",
+    "help file",
+    "website",
+    "redistributable",
+    "vc_redist",
+    "vcredist",
+    "update health",
+    "microsoft edge webview",
+    "windows sdk",
+    "click-to-run",
+    "security intelligence",
+    "dotnet runtime",
+    ".net runtime",
+    "directx",
+    "nvidia driver",
+    "realtek audio driver",
+)
+
+_SKIP_EXE_PREFIXES = (
+    "unins",
+    "uninstall",
+    "setup",
+    "install",
+    "update",
+    "updater",
+    "crash",
+    "reporter",
+    "helper",
+    "elevation",
+    "notification",
+    "vc_redist",
+    "createdump",
+    "wow_helper",
+    "ffmpeg",
+    "ffprobe",
+    "ffplay",
+    "node_modules",
+    "pythonw",
+    "pip",
+    "qtwebengine",
+    "unitycrashhandler",
+)
+
+# Fixed, zero-interpolation PowerShell script to list ALL Start Apps (UWP, Microsoft Store, MSIX, Desktop shortcuts, PWAs)
+_GET_START_APPS_SCRIPT = (
+    "$ErrorActionPreference='SilentlyContinue'; "
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+    "$apps = Get-StartApps | Sort-Object Name | ForEach-Object { "
+    "  [PSCustomObject]@{ name = [string]$_.Name; appid = [string]$_.AppID } "
+    "}; "
+    "$apps | ConvertTo-Json -Compress -Depth 2"
+)
+
+
+def _should_skip_display_name(name: str) -> bool:
+    low = name.strip().lower()
+    if not low or len(low) < 2:
+        return True
+    return any(tok in low for tok in _SKIP_NAME_TOKENS)
 
 
 def _extract_lnk_target(lnk_path: Path) -> Optional[str]:
     """Safely extracts target .exe paths from a Windows .lnk shortcut binary without executing anything."""
     try:
         raw = lnk_path.read_bytes()
-        # Look for ASCII or UTF-16LE absolute drive paths ending in .exe
-        ascii_matches = re.findall(rb"[A-Za-z]:\\[^\x00\r\n\"*?<>|]{3,220}\.exe", raw, flags=re.IGNORECASE)
+        ascii_matches = re.findall(rb"[A-Za-z]:\\[^\x00\r\n\"*?<>|]{3,240}\.exe", raw, flags=re.IGNORECASE)
         for m in ascii_matches:
             cand = m.decode("latin-1", errors="ignore")
             if os.path.exists(cand):
                 return cand
         utf16_matches = re.findall(
-            rb"(?:[A-Za-z]\x00:\x00\\\x00(?:[^\x00]\x00){3,200}\.\x00[eE]\x00[xX]\x00[eE]\x00)",
+            rb"(?:[A-Za-z]\x00:\x00\\\x00(?:[^\x00]\x00){3,220}\.\x00[eE]\x00[xX]\x00[eE]\x00)",
             raw,
         )
         for m in utf16_matches:
@@ -425,8 +509,122 @@ def _clean_exe_from_display_icon(raw_val: str) -> Optional[str]:
     cleaned = raw_val.strip().strip('"').split(",")[0].strip().strip('"')
     expanded = os.path.expandvars(cleaned)
     if expanded.lower().endswith(".exe") and os.path.exists(expanded):
+        if any(Path(expanded).name.lower().startswith(p) for p in ("unins", "uninstall")):
+            return None
         return expanded
     return None
+
+
+def _find_best_exe_in_folder(folder_val: str, display_name: str) -> Optional[str]:
+    """Picks the primary application .exe inside an InstallLocation folder."""
+    if not folder_val:
+        return None
+    expanded = os.path.expandvars(folder_val.strip().strip('"'))
+    p = Path(expanded)
+    if not p.exists() or not p.is_dir():
+        return None
+    try:
+        exes: List[Path] = []
+        for child in p.iterdir():
+            if child.is_file() and child.suffix.lower() == ".exe":
+                stem_low = child.stem.lower()
+                if any(stem_low.startswith(pref) for pref in _SKIP_EXE_PREFIXES):
+                    continue
+                exes.append(child)
+        if not exes:
+            # Check one level deep (common for Squirrel/bin/app structures)
+            for sub in p.iterdir():
+                if sub.is_dir() and sub.name.lower() in ("bin", "app", "release", "current", "win64", "x64"):
+                    for child in sub.iterdir():
+                        if child.is_file() and child.suffix.lower() == ".exe":
+                            stem_low = child.stem.lower()
+                            if not any(stem_low.startswith(pref) for pref in _SKIP_EXE_PREFIXES):
+                                exes.append(child)
+        if not exes:
+            return None
+        name_tokens = [t for t in re.split(r"[^a-z0-9]+", display_name.lower()) if len(t) >= 2]
+        def score_exe(exe_path: Path) -> Tuple[int, int]:
+            st = exe_path.stem.lower()
+            token_hits = sum(1 for tok in name_tokens if tok in st)
+            try:
+                size = exe_path.stat().st_size
+            except OSError:
+                size = 0
+            return (token_hits, size)
+        exes.sort(key=score_exe, reverse=True)
+        return str(exes[0])
+    except Exception:
+        return None
+
+
+def _parse_start_apps_json(raw_json: str) -> List[Dict[str, str]]:
+    """Parses PowerShell Get-StartApps JSON output cleanly (handles single object or array)."""
+    text = (raw_json or "").strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    out: List[Dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("Name") or "").strip()
+        appid = str(item.get("appid") or item.get("AppID") or "").strip()
+        if name and appid:
+            out.append({"name": name, "appid": appid})
+    return out
+
+
+def _scan_windows_start_apps() -> List[Dict[str, str]]:
+    """Runs fixed PowerShell Get-StartApps query to discover ALL UWP/Store/MSIX/Start apps."""
+    if not IS_WINDOWS:
+        return []
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                _GET_START_APPS_SCRIPT,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            shell=False,
+            creationflags=creationflags,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return _parse_start_apps_json(proc.stdout)
+    except Exception:
+        pass
+    return []
+
+
+def _infer_process_names(name: str, executable: str, launch_type: str) -> List[str]:
+    procs: List[str] = []
+    if executable and executable.lower().endswith(".exe") and "shell:appsfolder" not in executable.lower():
+        procs.append(Path(executable).name)
+    elif launch_type == "uwp" or executable.startswith("shell:AppsFolder\\"):
+        compact = re.sub(r"[^a-z0-9]+", "", name.lower())
+        if compact:
+            procs.append(f"{compact}.exe")
+    return procs
+
+
+def _slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
 
 
 def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]:
@@ -437,6 +635,7 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
 
     cfg = ensure_config()
     found_map: Dict[str, Dict[str, Any]] = {}
+    seen_names: Dict[str, str] = {}
 
     def register(
         app_id: str,
@@ -446,24 +645,45 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
         source: str,
         process_names: Optional[List[str]] = None,
         args: Optional[List[str]] = None,
+        launch_type: str = "exe",
+        shortcut_path: Optional[str] = None,
+        uwp_appid: Optional[str] = None,
     ) -> None:
-        key = app_id.strip().lower()
-        if not key or not executable:
+        clean_name = name.strip()
+        key = _slugify(app_id) or _slugify(clean_name)
+        if not key or not clean_name:
             return
+        if not executable and not shortcut_path and not uwp_appid:
+            return
+        norm_name = clean_name.lower()
+        # Avoid duplicate entries while preferring higher-quality launch targets (builtin/config/shortcut/exe over generic UWP duplicate)
         if key in found_map:
+            existing = found_map[key]
+            if existing["source"] in ("builtin", "config"):
+                return
+            if launch_type == "shortcut" and existing.get("launch_type") != "shortcut" and shortcut_path:
+                existing["shortcut_path"] = shortcut_path
+                existing["launch_type"] = "shortcut"
             return
-        proc_list = process_names or [Path(executable).name]
+        if norm_name in seen_names:
+            return
+        seen_names[norm_name] = key
+        display_target = executable or shortcut_path or (f"shell:AppsFolder\\{uwp_appid}" if uwp_appid else "")
+        proc_list = process_names or _infer_process_names(clean_name, display_target, launch_type)
         found_map[key] = {
             "key": key,
-            "name": name.strip(),
-            "executable": executable,
+            "name": clean_name,
+            "executable": display_target,
             "category": category,
             "source": source,
+            "launch_type": launch_type,
+            "shortcut_path": shortcut_path,
+            "uwp_appid": uwp_appid,
             "process_names": proc_list,
             "args": args or [],
         }
 
-    # 1. Built-in allowlist apps
+    # 1. Built-in core apps
     for key, entry in BUILTIN_APPS.items():
         exe = find_executable(entry["candidates"]) or entry["candidates"][-1]
         register(
@@ -473,6 +693,7 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
             entry.get("category", "Utilities"),
             "builtin",
             entry.get("process_names", []),
+            launch_type="exe",
         )
 
     # 2. User config custom apps
@@ -492,10 +713,11 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
             "config",
             list(entry.get("process_names", [])),
             list(entry.get("args", [])),
+            launch_type="exe",
         )
 
-    # 3. Dynamic Windows Start Menu (.lnk) + Registry discovery
     if IS_WINDOWS:
+        # 3. Start Menu (.lnk + .url) — launched via os.startfile so arguments & icons are preserved!
         start_dirs = [
             Path(os.path.expandvars(r"%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs")),
             Path(os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs")),
@@ -504,27 +726,88 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
             if not sdir.exists():
                 continue
             try:
-                for lnk in sdir.rglob("*.lnk"):
-                    stem = lnk.stem.strip()
-                    lower_stem = stem.lower()
-                    if any(skip in lower_stem for skip in ("uninstall", "readme", "help", "license", "documentation")):
+                for sc in list(sdir.rglob("*.lnk")) + list(sdir.rglob("*.url")):
+                    stem = sc.stem.strip()
+                    if _should_skip_display_name(stem):
                         continue
-                    target = _extract_lnk_target(lnk)
-                    if not target:
-                        continue
-                    slug = re.sub(r"[^a-z0-9]+", "_", lower_stem).strip("_")
-                    if slug:
-                        register(
-                            slug,
-                            stem,
-                            target,
-                            infer_app_category(stem, target),
-                            "start_menu",
-                        )
+                    target = _extract_lnk_target(sc) if sc.suffix.lower() == ".lnk" else None
+                    register(
+                        stem,
+                        stem,
+                        target or str(sc),
+                        infer_app_category(stem, target or str(sc)),
+                        "start_menu",
+                        launch_type="shortcut",
+                        shortcut_path=str(sc),
+                    )
             except Exception:
                 continue
 
-        # Windows Registry Uninstall & App Paths
+        # 4. Desktop shortcuts (User, Public, OneDrive Desktop)
+        desktop_dirs = [
+            Path(os.path.expandvars(r"%USERPROFILE%\Desktop")),
+            Path(os.path.expandvars(r"%PUBLIC%\Desktop")),
+            Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Desktop")),
+        ]
+        for ddir in desktop_dirs:
+            if not ddir.exists():
+                continue
+            try:
+                for sc in list(ddir.glob("*.lnk")) + list(ddir.glob("*.url")):
+                    stem = sc.stem.strip()
+                    if _should_skip_display_name(stem):
+                        continue
+                    target = _extract_lnk_target(sc) if sc.suffix.lower() == ".lnk" else None
+                    register(
+                        stem,
+                        stem,
+                        target or str(sc),
+                        infer_app_category(stem, target or str(sc)),
+                        "desktop",
+                        launch_type="shortcut",
+                        shortcut_path=str(sc),
+                    )
+            except Exception:
+                continue
+
+        # 5. Windows Get-StartApps — catches 100% of Microsoft Store / UWP / MSIX / Packaged Windows 11 apps!
+        for item in _scan_windows_start_apps():
+            name = item["name"]
+            appid = item["appid"]
+            if _should_skip_display_name(name):
+                continue
+            is_uwp = "!" in appid or "WindowsApps" in appid
+            if is_uwp:
+                register(
+                    name,
+                    name,
+                    f"shell:AppsFolder\\{appid}",
+                    infer_app_category(name, appid),
+                    "store_uwp",
+                    launch_type="uwp",
+                    uwp_appid=appid,
+                )
+            elif appid.lower().endswith(".exe") and os.path.exists(appid):
+                register(
+                    name,
+                    name,
+                    appid,
+                    infer_app_category(name, appid),
+                    "start_apps",
+                    launch_type="exe",
+                )
+            else:
+                register(
+                    name,
+                    name,
+                    f"shell:AppsFolder\\{appid}",
+                    infer_app_category(name, appid),
+                    "start_apps",
+                    launch_type="uwp",
+                    uwp_appid=appid,
+                )
+
+        # 6. Windows Registry Uninstall (DisplayIcon + InstallLocation fallback) & App Paths
         try:
             import winreg  # type: ignore
 
@@ -542,9 +825,7 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
                                 name_i = winreg.EnumKey(root_k, i)
                                 with winreg.OpenKey(root_k, name_i) as app_k:
                                     disp_name, _ = winreg.QueryValueEx(app_k, "DisplayName")
-                                    if not isinstance(disp_name, str) or not disp_name.strip():
-                                        continue
-                                    if "update" in disp_name.lower() or "redistributable" in disp_name.lower():
+                                    if not isinstance(disp_name, str) or _should_skip_display_name(disp_name):
                                         continue
                                     exe_cand = None
                                     try:
@@ -554,16 +835,22 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
                                     except OSError:
                                         pass
                                     if not exe_cand:
+                                        try:
+                                            inst_val, _ = winreg.QueryValueEx(app_k, "InstallLocation")
+                                            if isinstance(inst_val, str):
+                                                exe_cand = _find_best_exe_in_folder(inst_val, disp_name)
+                                        except OSError:
+                                            pass
+                                    if not exe_cand:
                                         continue
-                                    slug = re.sub(r"[^a-z0-9]+", "_", disp_name.strip().lower()).strip("_")
-                                    if slug:
-                                        register(
-                                            slug,
-                                            disp_name.strip(),
-                                            exe_cand,
-                                            infer_app_category(disp_name, exe_cand),
-                                            "registry",
-                                        )
+                                    register(
+                                        disp_name,
+                                        disp_name.strip(),
+                                        exe_cand,
+                                        infer_app_category(disp_name, exe_cand),
+                                        "registry",
+                                        launch_type="exe",
+                                    )
                             except OSError:
                                 continue
                 except OSError:
@@ -584,14 +871,15 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
                                         exe = _clean_exe_from_display_icon(val)
                                         if exe:
                                             clean_title = Path(sub).stem.replace("_", " ").title()
-                                            slug = re.sub(r"[^a-z0-9]+", "_", Path(sub).stem.lower()).strip("_")
-                                            register(
-                                                slug,
-                                                clean_title,
-                                                exe,
-                                                infer_app_category(clean_title, exe),
-                                                "app_paths",
-                                            )
+                                            if not _should_skip_display_name(clean_title):
+                                                register(
+                                                    Path(sub).stem,
+                                                    clean_title,
+                                                    exe,
+                                                    infer_app_category(clean_title, exe),
+                                                    "app_paths",
+                                                    launch_type="exe",
+                                                )
                             except OSError:
                                 continue
                 except OSError:
@@ -599,10 +887,47 @@ def discover_installed_apps(force_refresh: bool = False) -> List[Dict[str, Any]]
         except Exception:
             pass
 
+        # 7. User-scope portable & dev installs in %LOCALAPPDATA%\Programs
+        local_programs = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs"))
+        if local_programs.exists() and local_programs.is_dir():
+            try:
+                for sub in local_programs.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    folder_name = sub.name.strip()
+                    if _should_skip_display_name(folder_name):
+                        continue
+                    exe = _find_best_exe_in_folder(str(sub), folder_name)
+                    if exe:
+                        register(
+                            folder_name,
+                            folder_name,
+                            exe,
+                            infer_app_category(folder_name, exe),
+                            "local_programs",
+                            launch_type="exe",
+                        )
+            except Exception:
+                pass
+
     result = sorted(found_map.values(), key=lambda x: x["name"].lower())
     DISCOVERED_APPS = result
     DISCOVERED_APPS_AT = now
     return result
+
+
+def _entry_from_discovered(app_item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "key": app_item["key"],
+        "label": app_item["name"],
+        "candidates": [app_item["executable"]] if app_item.get("executable") else [],
+        "args": app_item.get("args", []),
+        "process_names": app_item.get("process_names", []),
+        "launch_type": app_item.get("launch_type", "exe"),
+        "shortcut_path": app_item.get("shortcut_path"),
+        "uwp_appid": app_item.get("uwp_appid"),
+        "source": app_item.get("source", "discovered"),
+    }
 
 
 def resolve_app_entry(app_name: str, cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -611,7 +936,7 @@ def resolve_app_entry(app_name: str, cfg: Dict[str, Any]) -> Optional[Dict[str, 
         return None
     canonical = APP_ALIASES.get(norm, norm)
     if canonical in BUILTIN_APPS:
-        return {"key": canonical, **BUILTIN_APPS[canonical]}
+        return {"key": canonical, "launch_type": "exe", **BUILTIN_APPS[canonical]}
 
     custom_apps = cfg.get("custom_apps", {})
     for key, entry in custom_apps.items():
@@ -627,29 +952,63 @@ def resolve_app_entry(app_name: str, cfg: Dict[str, Any]) -> Optional[Dict[str, 
                     "candidates": [exe],
                     "args": list(entry.get("args", [])),
                     "process_names": list(entry.get("process_names", [])),
+                    "launch_type": "exe",
                 }
 
-    # Search dynamic discovered catalog (exact match first, then substring)
+    # Multi-tier smart fuzzy match across ALL discovered Windows 11 apps
     discovered = discover_installed_apps()
-    norm_slug = re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+    query_text = canonical if canonical != norm else norm
+    norm_slug = _slugify(query_text)
+    norm_compact = re.sub(r"[^a-z0-9]+", "", query_text)
+    query_tokens = [t for t in re.split(r"[^a-z0-9]+", query_text) if t]
+
+    # 1. Exact key or exact name
     for app_item in discovered:
-        if app_item["key"] == norm_slug or app_item["name"].lower() == norm:
-            return {
-                "key": app_item["key"],
-                "label": app_item["name"],
-                "candidates": [app_item["executable"]],
-                "args": app_item.get("args", []),
-                "process_names": app_item.get("process_names", []),
-            }
-    for app_item in discovered:
-        if norm in app_item["name"].lower() or norm_slug in app_item["key"]:
-            return {
-                "key": app_item["key"],
-                "label": app_item["name"],
-                "candidates": [app_item["executable"]],
-                "args": app_item.get("args", []),
-                "process_names": app_item.get("process_names", []),
-            }
+        if app_item["key"] == norm_slug or app_item["name"].lower() == query_text:
+            return _entry_from_discovered(app_item)
+
+    # 2. Exact compact alphanumeric match (e.g. "whats app" == "WhatsApp")
+    if norm_compact:
+        for app_item in discovered:
+            if re.sub(r"[^a-z0-9]+", "", app_item["name"].lower()) == norm_compact:
+                return _entry_from_discovered(app_item)
+
+    # 3. Prefix match ("obs" -> "OBS Studio", "telegram" -> "Telegram Desktop")
+    prefix_hits = [
+        a for a in discovered
+        if a["name"].lower().startswith(query_text) or a["key"].startswith(norm_slug)
+    ]
+    if prefix_hits:
+        prefix_hits.sort(key=lambda a: len(a["name"]))
+        return _entry_from_discovered(prefix_hits[0])
+
+    # 4. All query words appear inside app name (any order)
+    if query_tokens:
+        token_hits = [
+            a for a in discovered
+            if all(tok in a["name"].lower() or tok in a["key"] for tok in query_tokens)
+        ]
+        if token_hits:
+            token_hits.sort(key=lambda a: len(a["name"]))
+            return _entry_from_discovered(token_hits[0])
+
+    # 5. Substring fallback
+    sub_hits = [
+        a for a in discovered
+        if query_text in a["name"].lower() or (norm_slug and norm_slug in a["key"])
+    ]
+    if sub_hits:
+        sub_hits.sort(key=lambda a: len(a["name"]))
+        return _entry_from_discovered(sub_hits[0])
+
+    # 6. Executable stem fallback (e.g. user says "studio64" or "code" or "winword")
+    if norm_compact:
+        for app_item in discovered:
+            exe = str(app_item.get("executable") or "")
+            if exe and "shell:appsfolder" not in exe.lower():
+                if Path(exe).stem.lower() == query_text or re.sub(r"[^a-z0-9]+", "", Path(exe).stem.lower()) == norm_compact:
+                    return _entry_from_discovered(app_item)
+
     return None
 
 
@@ -986,11 +1345,25 @@ def get_catalog():
         if isinstance(k, str) and isinstance(v, str)
     }
     discovered = discover_installed_apps()
-    apps = [{"key": a["key"], "label": a["name"], "category": a["category"]} for a in discovered]
+    source_counts: Dict[str, int] = {}
+    for a in discovered:
+        src = str(a.get("source", "other"))
+        source_counts[src] = source_counts.get(src, 0) + 1
+    apps = [
+        {
+            "key": a["key"],
+            "label": a["name"],
+            "category": a["category"],
+            "source": a.get("source", "discovered"),
+            "launch_type": a.get("launch_type", "exe"),
+        }
+        for a in discovered
+    ]
     return {
         "ok": True,
-        "apps": apps[:80],
+        "apps": apps,
         "total_discovered": len(discovered),
+        "source_counts": source_counts,
         "projects": projects,
         "utilities": list(UTILITY_ALLOWLIST.keys()),
     }
@@ -1012,10 +1385,14 @@ def list_discovered_apps(
             continue
 
     items = []
+    source_counts: Dict[str, int] = {}
     q_norm = (q or "").strip().lower()
     cat_norm = (category or "").strip().lower()
     for entry in discovered:
-        if q_norm and q_norm not in entry["name"].lower() and q_norm not in entry["key"]:
+        src = str(entry.get("source", "other"))
+        source_counts[src] = source_counts.get(src, 0) + 1
+        searchable = f"{entry['name']} {entry['key']} {entry['category']} {src} {entry.get('executable', '')}".lower()
+        if q_norm and q_norm not in searchable:
             continue
         if cat_norm and cat_norm != "all" and entry["category"].lower() != cat_norm:
             continue
@@ -1026,7 +1403,8 @@ def list_discovered_apps(
                 "name": entry["name"],
                 "executable": entry["executable"],
                 "category": entry["category"],
-                "source": entry["source"],
+                "source": src,
+                "launch_type": entry.get("launch_type", "exe"),
                 "running": bool(proc_set & running_names),
             }
         )
@@ -1034,7 +1412,9 @@ def list_discovered_apps(
     return {
         "ok": True,
         "count": len(items),
+        "total": len(discovered),
         "categories": categories,
+        "source_counts": source_counts,
         "apps": items,
     }
 
@@ -1052,7 +1432,7 @@ def get_action_logs(limit: int = Query(default=40, ge=1, le=120)):
 
 
 # ---------------------------------------------------------------------------
-# App Launching & Closing (Dynamic Discovery + Strict Validation)
+# App Launching & Closing (Full 7-Source Discovery: EXE + Shortcut + Store/UWP)
 # ---------------------------------------------------------------------------
 @app.post("/open", dependencies=[Depends(verify_token)])
 @app.post("/apps/open", dependencies=[Depends(verify_token)])
@@ -1061,11 +1441,44 @@ def open_application(body: OpenAppRequest):
     cfg = ensure_config()
     entry = resolve_app_entry(body.app_name, cfg)
     if not entry:
-        msg = f"'{body.app_name}' was not found in discovered or permitted Windows applications."
-        log_action("apps.open", body.app_name, "blocked", msg)
-        raise HTTPException(status_code=403, detail=msg)
+        # Auto-rescan once in case the user just installed a new app
+        discover_installed_apps(force_refresh=True)
+        entry = resolve_app_entry(body.app_name, cfg)
+    if not entry:
+        msg = f"'{body.app_name}' was not found on this Windows 11 PC after full app scan."
+        log_action("apps.open", body.app_name, "error", msg)
+        raise HTTPException(status_code=404, detail=msg)
 
-    exe_path = find_executable(entry["candidates"])
+    launch_type = str(entry.get("launch_type", "exe"))
+    uwp_appid = entry.get("uwp_appid")
+    shortcut_path = entry.get("shortcut_path")
+
+    # Launch Microsoft Store / UWP / Packaged app via shell:AppsFolder
+    if launch_type == "uwp" and uwp_appid:
+        try:
+            proc = subprocess.Popen(
+                ["explorer.exe", f"shell:AppsFolder\\{uwp_appid}"],
+                shell=False,
+            )
+            msg = f"Launched {entry['label']} (Windows App)."
+            log_action("apps.open", entry["label"], "ok", f"shell:AppsFolder\\{uwp_appid} (pid={proc.pid})")
+            return {"ok": True, "app": entry["label"], "pid": proc.pid, "launch_type": "uwp", "message": msg}
+        except Exception as exc:
+            log_action("apps.open", entry["label"], "error", str(exc))
+            raise HTTPException(status_code=500, detail=f"Failed to launch {entry['label']}: {exc}")
+
+    # Launch .lnk / .url shortcut directly so arguments, icons, and working dir work 100%
+    if launch_type == "shortcut" and shortcut_path and os.path.exists(shortcut_path):
+        try:
+            os.startfile(shortcut_path)  # type: ignore[attr-defined]
+            msg = f"Launched {entry['label']}."
+            log_action("apps.open", entry["label"], "ok", f"shortcut={shortcut_path}")
+            return {"ok": True, "app": entry["label"], "launch_type": "shortcut", "message": msg}
+        except Exception as exc:
+            # Fall through to direct executable attempt if shortcut failed
+            log_action("apps.open", entry["label"], "error", f"Shortcut fallback: {exc}")
+
+    exe_path = find_executable(entry.get("candidates", []))
     if not exe_path:
         msg = f"{entry['label']} executable was not found on this Windows PC."
         log_action("apps.open", entry["label"], "error", msg)
@@ -1081,10 +1494,16 @@ def open_application(body: OpenAppRequest):
         )
         msg = f"Launched {entry['label']}."
         log_action("apps.open", entry["label"], "ok", f"{exe_path} (pid={proc.pid})")
-        return {"ok": True, "app": entry["label"], "pid": proc.pid, "message": msg}
+        return {"ok": True, "app": entry["label"], "pid": proc.pid, "launch_type": "exe", "message": msg}
     except Exception as exc:
-        log_action("apps.open", entry["label"], "error", str(exc))
-        raise HTTPException(status_code=500, detail=f"Failed to launch {entry['label']}: {exc}")
+        try:
+            os.startfile(exe_path)  # type: ignore[attr-defined]
+            msg = f"Launched {entry['label']}."
+            log_action("apps.open", entry["label"], "ok", f"startfile={exe_path}")
+            return {"ok": True, "app": entry["label"], "launch_type": "exe", "message": msg}
+        except Exception:
+            log_action("apps.open", entry["label"], "error", str(exc))
+            raise HTTPException(status_code=500, detail=f"Failed to launch {entry['label']}: {exc}")
 
 
 @app.post("/apps/close", dependencies=[Depends(verify_token)])
@@ -1093,21 +1512,27 @@ def close_application(body: CloseAppRequest):
     cfg = ensure_config()
     entry = resolve_app_entry(body.app_name, cfg)
     if not entry:
-        msg = f"'{body.app_name}' is not in discovered or permitted Windows applications."
-        log_action("apps.close", body.app_name, "blocked", msg)
-        raise HTTPException(status_code=403, detail=msg)
+        msg = f"'{body.app_name}' was not found in installed Windows applications."
+        log_action("apps.close", body.app_name, "error", msg)
+        raise HTTPException(status_code=404, detail=msg)
 
     process_names = [p.lower() for p in entry.get("process_names", []) if p]
-    if not process_names or any(p in PROTECTED_PROCESSES for p in process_names):
+    if any(p in PROTECTED_PROCESSES for p in process_names):
         msg = f"Closing {entry['label']} is blocked to protect critical Windows processes."
         log_action("apps.close", entry["label"], "blocked", msg)
         raise HTTPException(status_code=403, detail=msg)
 
+    compact_label = re.sub(r"[^a-z0-9]+", "", entry["label"].lower())
     matches: List[psutil.Process] = []
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             pname = (proc.info.get("name") or "").lower()
-            if pname in process_names and pname not in PROTECTED_PROCESSES:
+            if not pname or pname in PROTECTED_PROCESSES:
+                continue
+            pname_compact = re.sub(r"[^a-z0-9]+", "", Path(pname).stem)
+            if pname in process_names or (
+                len(compact_label) >= 4 and pname_compact == compact_label
+            ):
                 matches.append(proc)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
