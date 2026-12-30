@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+windows-bridge/.bridge_token
+windows-bridge/config.json
+windows-bridge/audit.jsonl
+

@@ -23,6 +23,12 @@ from PIL import ImageGrab
 from pydantic import BaseModel, Field
 import uvicorn
 
+from permissions import (
+    AuditLogWriter,
+    TokenRateLimiter,
+    is_allowed_origin,
+    load_allowed_origins,
+)
 from wake_word import WakeWordManager
 
 IS_WINDOWS = platform.system() == "Windows"
@@ -32,8 +38,10 @@ CONFIG_PATH = BASE_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = BASE_DIR / "config.example.json"
 TOKEN_PATH = BASE_DIR / ".bridge_token"
 
-# Audit log deque (most recent 120 actions)
+# Audit log deque (most recent 120 actions) + rotating JSONL file
 ACTION_LOGS: Deque[Dict[str, Any]] = deque(maxlen=120)
+AUDIT_WRITER = AuditLogWriter(BASE_DIR / "audit.jsonl")
+RATE_LIMITER = TokenRateLimiter()
 
 # Discovered installed apps cache
 DISCOVERED_APPS: List[Dict[str, Any]] = []
@@ -275,16 +283,16 @@ def log_action(
     status: Literal["ok", "blocked", "error", "confirm_required"],
     detail: str,
 ) -> None:
-    ACTION_LOGS.appendleft(
-        {
-            "id": f"log_{int(time.time() * 1000)}_{len(ACTION_LOGS)}",
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
-            "action": action,
-            "target": target,
-            "status": status,
-            "detail": detail[:240],
-        }
-    )
+    entry = {
+        "id": f"log_{int(time.time() * 1000)}_{len(ACTION_LOGS)}",
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "action": action,
+        "target": target,
+        "status": status,
+        "detail": detail[:240],
+    }
+    ACTION_LOGS.appendleft(entry)
+    AUDIT_WRITER.write(entry)
 
 
 def load_or_create_token() -> str:
@@ -1020,12 +1028,35 @@ def require_windows():
         )
 
 
-def verify_token(x_zoya_token: Optional[str] = Header(default=None)):
+def _client_key(request: Request) -> str:
+    host = request.client.host if request.client else "127.0.0.1"
+    origin = (request.headers.get("origin") or "").strip().lower()
+    return f"{host}|{origin[:120]}"
+
+
+def verify_token(request: Request, x_zoya_token: Optional[str] = Header(default=None)):
+    client_key = _client_key(request)
+    locked, retry_after = RATE_LIMITER.is_locked(client_key)
+    if locked:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many invalid token attempts. Try again in {retry_after}s.",
+        )
+
     if not x_zoya_token or not secrets.compare_digest(x_zoya_token.strip(), BRIDGE_TOKEN):
+        lockout = RATE_LIMITER.record_failure(client_key)
+        log_action("auth", "verify_token", "blocked", "Invalid or missing pairing token")
+        if lockout:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many invalid token attempts. Locked for {lockout}s.",
+            )
         raise HTTPException(
             status_code=401,
             detail="Invalid or missing Zoya pairing token. Check the token shown in the Windows bridge terminal.",
         )
+
+    RATE_LIMITER.record_success(client_key)
 
 
 # ---------------------------------------------------------------------------
@@ -1149,22 +1180,45 @@ def _send_unicode_text_win32(text: str) -> None:
 # ---------------------------------------------------------------------------
 # FastAPI App & Middleware
 # ---------------------------------------------------------------------------
-app = FastAPI(title="Zoya Windows 11 Desktop Bridge", version="2.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="Zoya Windows 11 Desktop Bridge", version="2.1.0")
 
 
 @app.middleware("http")
-async def private_network_access_headers(request: Request, call_next):
+async def origin_and_rate_limit_middleware(request: Request, call_next):
+    origin = request.headers.get("origin")
+    cfg = ensure_config()
+    extra_origins = load_allowed_origins(cfg)
+    origin_ok = is_allowed_origin(origin, extra_origins)
+
+    if not origin_ok:
+        log_action("security.cors", origin or "unknown", "blocked", "Disallowed browser origin")
+        return Response(
+            content=json.dumps(
+                {
+                    "ok": False,
+                    "detail": "Origin is not allowed by Zoya Windows Bridge. Add it to allowed_origins in config.json.",
+                }
+            ),
+            status_code=403,
+            media_type="application/json",
+        )
+
+    client_key = _client_key(request)
+    if request.method != "OPTIONS":
+        allowed, retry_after = RATE_LIMITER.check_request(client_key)
+        if not allowed:
+            return Response(
+                content=json.dumps({"ok": False, "detail": f"Rate limit exceeded. Retry in {retry_after}s."}),
+                status_code=429,
+                media_type="application/json",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     if request.method == "OPTIONS":
         response = Response(status_code=204)
-        response.headers["Access-Control-Allow-Origin"] = request.headers.get("origin") or "*"
+        if origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
         response.headers["Access-Control-Allow-Headers"] = (
             request.headers.get("access-control-request-headers")
@@ -1175,9 +1229,11 @@ async def private_network_access_headers(request: Request, call_next):
         return response
 
     response = await call_next(request)
-    if "access-control-allow-origin" not in response.headers:
-        response.headers["Access-Control-Allow-Origin"] = request.headers.get("origin") or "*"
+    if origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
     response.headers["Access-Control-Allow-Private-Network"] = "true"
+    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
 

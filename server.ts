@@ -18,6 +18,29 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocket, WebSocketServer } from "ws";
 import zlib from "zlib";
+import {
+  createTraceId,
+  emitLog,
+  getDiagnosticsSnapshot,
+  recordMetric,
+} from "./server/monitoring/logger";
+import {
+  ActiveConnectionTracker,
+  apiRateLimiter,
+  applySecurityHeaders,
+  createRateLimitMiddleware,
+  downloadRateLimiter,
+  extractClientKey,
+  isAllowedWsOrigin,
+  sanitizePlainText,
+  wrapUntrustedContent,
+  wsUpgradeRateLimiter,
+} from "./server/security/guard";
+import {
+  getGeminiToolDeclarations,
+  getPublicToolManifest,
+  validateToolCall,
+} from "./server/tools/registry";
 
 dotenv.config();
 
@@ -179,578 +202,8 @@ Smart Browser Search & Auto-Navigation:
 - Voice confirmation after tool response: if opened is true confirm crisply; if popupBlocked is true ask them playfully to tap Open or Auto-Tabs once.`;
 }
 
-const toolDeclarations: FunctionDeclaration[] = [
-  {
-    name: "searchWeb",
-    description:
-      "Extracts keywords and immediately opens search results in a new tab on YouTube (supporting playlist, video, channel, live, and general filters), Google, YouTube Music, Facebook, Instagram, Reddit, X, GitHub, Spotify, Amazon, Google Maps, Wikipedia, TikTok, or LinkedIn.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: {
-          type: Type.STRING,
-          description:
-            "Clean extracted search keywords without filler words (e.g. 'Flutter full course', 'Python programming', 'latest Flutter tutorials').",
-        },
-        platform: {
-          type: Type.STRING,
-          description:
-            "Target platform: 'youtube', 'youtube_music', 'google', 'facebook', 'instagram', 'reddit', 'x', 'github', 'spotify', 'amazon', 'maps', 'wikipedia', 'tiktok', or 'linkedin'.",
-        },
-        contentType: {
-          type: Type.STRING,
-          description:
-            "YouTube result filter: 'all' (default), 'playlist', 'video', 'channel', or 'live'. Set to 'playlist' whenever playlists are requested.",
-        },
-      },
-      required: ["query", "platform"],
-    },
-  },
-  {
-    name: "openWebsite",
-    description:
-      "Immediately opens any website, web app, or specific page URL in a new browser tab.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        url: {
-          type: Type.STRING,
-          description:
-            "The full URL or known site name (e.g. 'https://www.youtube.com', 'https://open.spotify.com', 'gmail').",
-        },
-        label: {
-          type: Type.STRING,
-          description: "Short display name for the site (e.g. 'YouTube', 'Spotify').",
-        },
-      },
-      required: ["url"],
-    },
-  },
-  {
-    name: "lookupLiveInfo",
-    description:
-      "Fetches live real-time information from Google Search for weather, breaking news, sports scores, prices, or current facts so Zoya can answer accurately by voice.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: {
-          type: Type.STRING,
-          description:
-            "Clear search question for real-time lookup (e.g. 'current weather in Dhaka today', 'latest tech news today').",
-        },
-        category: {
-          type: Type.STRING,
-          description: "One of: weather, news, fact",
-        },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "rememberUserFact",
-    description:
-      "Saves the user's name, preferred conversation style, or personal preference/fact into Zoya's persistent memory.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        category: {
-          type: Type.STRING,
-          description: "One of: name, style, preference",
-        },
-        value: {
-          type: Type.STRING,
-          description:
-            "The fact to remember (e.g. 'Limon', 'casual Banglish and concise', 'Loves Flutter and lofi beats').",
-        },
-      },
-      required: ["category", "value"],
-    },
-  },
-  {
-    name: "forgetUserFact",
-    description:
-      "Removes a remembered fact, name, style, or all memory if requested by the user.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        keyword: {
-          type: Type.STRING,
-          description:
-            "Keyword or field to forget (e.g. 'coffee', 'name', 'style', or 'everything').",
-        },
-      },
-      required: ["keyword"],
-    },
-  },
-  {
-    name: "setVibeMode",
-    description:
-      "Switches Zoya's personality vibe mode immediately between playful, sassy, and caring.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        vibe: {
-          type: Type.STRING,
-          description: "One of: playful, sassy, caring",
-        },
-      },
-      required: ["vibe"],
-    },
-  },
-  {
-    name: "setTimerOrReminder",
-    description:
-      "Sets a live countdown timer, alarm, or focus/Pomodoro reminder in the app.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        kind: {
-          type: Type.STRING,
-          description: "One of: timer, alarm, focus",
-        },
-        label: {
-          type: Type.STRING,
-          description: "Short label (e.g. 'Study focus', 'Pasta timer', 'Morning alarm').",
-        },
-        durationSeconds: {
-          type: Type.NUMBER,
-          description:
-            "Duration in seconds from now (e.g. 600 for 10 minutes, 1500 for 25 minutes).",
-        },
-        targetTimeIso: {
-          type: Type.STRING,
-          description:
-            "Optional ISO timestamp if the user specified an exact clock time.",
-        },
-      },
-      required: ["kind", "label"],
-    },
-  },
-  {
-    name: "manageTimer",
-    description:
-      "Lists, pauses, resumes, cancels, or dismisses active timers, alarms, or focus reminders.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: {
-          type: Type.STRING,
-          description: "One of: list, cancel, pause, resume, dismiss",
-        },
-        labelOrId: {
-          type: Type.STRING,
-          description: "Optional timer label or 'all'.",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "copyToClipboard",
-    description: "Copies a piece of text directly to the user's clipboard.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        text: {
-          type: Type.STRING,
-          description: "The exact text to copy to the clipboard.",
-        },
-        label: {
-          type: Type.STRING,
-          description: "Short label describing what was copied.",
-        },
-      },
-      required: ["text"],
-    },
-  },
-  {
-    name: "setVisualMood",
-    description:
-      "Changes the ambient visual mood lighting color of the Zoya interface.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        mood: {
-          type: Type.STRING,
-          description: "One of: violet, crimson, cyan, amber",
-        },
-      },
-      required: ["mood"],
-    },
-  },
-  {
-    name: "controlVoice",
-    description:
-      "Controls the live voice call state when the user explicitly says to mute, unmute, or end/disconnect the call.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: {
-          type: Type.STRING,
-          description: "One of: mute, unmute, disconnect",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsOpenApp",
-    description:
-      "Opens ANY installed Windows 11 application or software via POST /open on the local Windows Desktop Bridge — including Desktop programs, Microsoft Store/UWP/MSIX apps, Start Menu shortcuts, Desktop shortcuts, Registry entries, App Paths, and portable apps. Always call this directly with the user's requested app name.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        appName: {
-          type: Type.STRING,
-          description: "Any installed app or software name (e.g. 'WhatsApp', 'CapCut', 'Android Studio', 'VS Code', 'OBS Studio', 'Chrome', 'Notepad').",
-        },
-      },
-      required: ["appName"],
-    },
-  },
-  {
-    name: "windowsListApps",
-    description:
-      "Searches or lists ALL dynamically discovered installed applications across Windows 11 (Microsoft Store/UWP, Start Menu, Desktop shortcuts, Registry Uninstall/InstallLocation, App Paths, and local portable apps).",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: {
-          type: Type.STRING,
-          description: "Optional filter keyword (e.g. 'android', 'adobe', 'browser').",
-        },
-        category: {
-          type: Type.STRING,
-          description: "Optional category: all, Development, Browsers, Productivity, Communication, Media, System, Utilities.",
-        },
-      },
-    },
-  },
-  {
-    name: "windowsCloseApp",
-    description:
-      "Closes an allowlisted running Windows application by name. Protected OS processes can never be closed. Always pass confirmed: false first unless user explicitly confirmed.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        appName: {
-          type: Type.STRING,
-          description: "App name to close (e.g. 'notepad', 'chrome', 'vscode', 'calculator').",
-        },
-        confirmed: {
-          type: Type.BOOLEAN,
-          description: "Set true ONLY after the user explicitly confirmed closing the app.",
-        },
-        force: {
-          type: Type.BOOLEAN,
-          description: "Set true only if the user specifically asked to force-close.",
-        },
-      },
-      required: ["appName"],
-    },
-  },
-  {
-    name: "windowsOpenFolder",
-    description:
-      "Opens a Windows user folder (Downloads, Desktop, Documents, Pictures, Screenshots) or predefined project folder (e.g. EduNex) in File Explorer or VS Code.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        target: {
-          type: Type.STRING,
-          description: "Folder shortcut or project name (e.g. 'Downloads', 'Desktop', 'Documents', 'EduNex').",
-        },
-        openInVsCode: {
-          type: Type.BOOLEAN,
-          description: "Optional true to open the project folder directly in VS Code instead of File Explorer.",
-        },
-      },
-      required: ["target"],
-    },
-  },
-  {
-    name: "windowsOpenFile",
-    description:
-      "Opens a non-executable document or media file inside allowed Windows directories with its default Windows application.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: {
-          type: Type.STRING,
-          description: "Relative shortcut like 'Downloads/notes.txt' or full path inside permitted directories.",
-        },
-      },
-      required: ["filePath"],
-    },
-  },
-  {
-    name: "windowsCreateItem",
-    description:
-      "Creates a new folder or safe text file (.txt, .md, .json, .csv, .log) inside permitted Windows directories. Always pass confirmed: false first unless user already confirmed.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        itemType: {
-          type: Type.STRING,
-          description: "One of: folder, file",
-        },
-        location: {
-          type: Type.STRING,
-          description: "Parent folder shortcut (e.g. 'Desktop', 'Documents', 'Downloads', or project name).",
-        },
-        name: {
-          type: Type.STRING,
-          description: "Name of the new folder or text file.",
-        },
-        content: {
-          type: Type.STRING,
-          description: "Optional initial text content when itemType is 'file'.",
-        },
-        confirmed: {
-          type: Type.BOOLEAN,
-          description: "Set true ONLY after the user explicitly confirmed creating the item.",
-        },
-      },
-      required: ["itemType", "location", "name"],
-    },
-  },
-  {
-    name: "windowsTakeScreenshot",
-    description:
-      "Captures a screenshot of the Windows 11 screen and saves it to Pictures/Zoya Screenshots.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: "windowsControlVolume",
-    description:
-      "Reads or adjusts the Windows 11 master speaker volume or mute state.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: {
-          type: Type.STRING,
-          description: "One of: get, set, up, down, mute, unmute",
-        },
-        level: {
-          type: Type.NUMBER,
-          description: "Target volume percentage (0-100) for 'set', or step amount for 'up'/'down'.",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsSystemInfo",
-    description:
-      "Fetches live Windows 11 system stats including CPU %, RAM usage, free disk space, uptime, and battery.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: "windowsOpenUtility",
-    description:
-      "Opens an allowlisted Windows 11 Settings page or system utility.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        utility: {
-          type: Type.STRING,
-          description: "One of: settings, display, sound, wifi, bluetooth, windows_update, control_panel, snipping_tool, terminal, device_manager",
-        },
-      },
-      required: ["utility"],
-    },
-  },
-  {
-    name: "windowsMouseControl",
-    description: "Controls Windows 11 mouse cursor movement, clicks, double-click, or wheel scroll.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: move, left_click, right_click, double_click, scroll" },
-        x: { type: Type.NUMBER, description: "Optional screen X coordinate." },
-        y: { type: Type.NUMBER, description: "Optional screen Y coordinate." },
-        scrollAmount: { type: Type.NUMBER, description: "Scroll delta (negative scrolls down, positive scrolls up)." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsKeyboardControl",
-    description: "Types text or presses allowlisted keyboard shortcuts (e.g. ctrl+c, ctrl+v, alt+tab, win+d) on Windows 11.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: type, hotkey, press" },
-        text: { type: Type.STRING, description: "Text to type when action is 'type'." },
-        keys: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
-          description: "Key list for 'hotkey'/'press' (e.g. ['ctrl', 'c'] or ['alt', 'tab']).",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsWindowManage",
-    description: "Lists open desktop windows or switches, minimizes, maximizes, restores, or closes a window by title.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: list, focus, minimize, maximize, restore, close" },
-        title: { type: Type.STRING, description: "Window title or process substring when focusing/managing a window." },
-        confirmed: { type: Type.BOOLEAN, description: "Set true only after explicit confirmation when closing a window." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsClipboard",
-    description: "Reads from or writes text to the Windows 11 system clipboard.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: read, write" },
-        text: { type: Type.STRING, description: "Text to copy when action is 'write'." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsScreenOcr",
-    description: "Captures the Windows 11 screen and extracts readable text (OCR) so Zoya can read what's on screen or explain visible errors.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: "windowsBrowserNav",
-    description: "Controls open Windows desktop browser tabs and navigation via allowlisted browser shortcuts.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: {
-          type: Type.STRING,
-          description: "One of: new_tab, close_tab, next_tab, prev_tab, reopen_tab, back, forward, refresh, address_bar",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsSearchFiles",
-    description: "Searches for files and folders inside permitted Windows directories (Desktop, Documents, Downloads, Pictures, Projects).",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: { type: Type.STRING, description: "Filename or keyword to search." },
-        location: { type: Type.STRING, description: "Optional folder shortcut like Downloads, Documents, Desktop, or project name." },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "windowsManageFile",
-    description: "Renames, copies, moves, or deletes a file/folder inside permitted Windows directories. Deletion requires confirmed: true.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: rename, copy, move, delete" },
-        source: { type: Type.STRING, description: "Source path or shortcut like 'Downloads/notes.txt'." },
-        destination: { type: Type.STRING, description: "New name (for rename) or target path/folder." },
-        confirmed: { type: Type.BOOLEAN, description: "Set true ONLY after explicit user confirmation for deletion." },
-      },
-      required: ["action", "source"],
-    },
-  },
-  {
-    name: "windowsControlBrightness",
-    description: "Reads or adjusts Windows screen brightness (0-100) where supported by hardware.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: get, set, up, down" },
-        level: { type: Type.NUMBER, description: "Target brightness percentage (0-100)." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsSystemPower",
-    description: "Locks, sleeps, restarts, or shuts down the Windows 11 PC. Shutdown, restart, and sleep MUST pass confirmed: false first.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: lock, sleep, restart, shutdown" },
-        confirmed: { type: Type.BOOLEAN, description: "Set true ONLY after user explicitly confirms power action." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "windowsOpenDevProject",
-    description: "Opens a local coding project (Flutter, Python, Laravel, Node, Android, EduNex, etc.) in VS Code, Android Studio, Explorer, or Terminal.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        target: { type: Type.STRING, description: "Project key or folder name." },
-        ide: { type: Type.STRING, description: "One of: vscode, android_studio, explorer, terminal" },
-      },
-      required: ["target"],
-    },
-  },
-  {
-    name: "windowsRunDevCommand",
-    description: "Runs an approved read-only or test developer command inside a project and returns stdout/stderr so Zoya can report status or explain errors.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        commandKey: {
-          type: Type.STRING,
-          description: "One of: git_status, git_branch, git_log, flutter_doctor, flutter_analyze, python_version, node_version, npm_test, pytest, php_artisan_about, adb_devices",
-        },
-        target: { type: Type.STRING, description: "Optional project name or folder shortcut." },
-      },
-      required: ["commandKey"],
-    },
-  },
-  {
-    name: "manageNote",
-    description: "Creates, lists, or deletes persistent personal notes in Zoya's local storage.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: add, list, delete" },
-        title: { type: Type.STRING, description: "Short note title." },
-        content: { type: Type.STRING, description: "Note body text when adding." },
-        keyword: { type: Type.STRING, description: "Keyword when deleting a note." },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "manageTask",
-    description: "Adds, lists, completes, or deletes personal to-do tasks in Zoya.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: { type: Type.STRING, description: "One of: add, list, complete, delete" },
-        title: { type: Type.STRING, description: "Task description when adding." },
-        priority: { type: Type.STRING, description: "One of: low, normal, high" },
-        dueText: { type: Type.STRING, description: "Optional due hint like 'Today 5 PM'." },
-        keyword: { type: Type.STRING, description: "Task title or keyword when completing/deleting." },
-      },
-      required: ["action"],
-    },
-  },
-];
+const toolDeclarations: FunctionDeclaration[] = getGeminiToolDeclarations();
+const wsConnections = new ActiveConnectionTracker(4, 50);
 
 type ClientInboundMessage =
   | {
@@ -836,6 +289,8 @@ async function runGroundedLiveLookup(
 const BRIDGE_EXPORT_FILES = [
   "main.py",
   "wake_word.py",
+  "permissions/__init__.py",
+  "permissions/security.py",
   "requirements.txt",
   "config.example.json",
   "README.md",
@@ -926,35 +381,66 @@ function buildZipBuffer(entries: Array<{ name: string; content: Buffer }>): Buff
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.disable("x-powered-by");
+  app.use(applySecurityHeaders);
+  app.use(express.json({ limit: "256kb" }));
+  app.use("/api", createRateLimitMiddleware(apiRateLimiter, "api"));
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, model: LIVE_MODEL });
+    res.json({
+      ok: true,
+      version: "4.0-phase1",
+      model: LIVE_MODEL,
+      toolsRegistered: toolDeclarations.length,
+    });
   });
 
-  app.get("/api/windows-bridge/download", (_req, res) => {
-    try {
-      const bridgeDir = path.resolve(__dirname, "windows-bridge");
-      const entries = BRIDGE_EXPORT_FILES.map((fileName) => {
-        const filePath = path.join(bridgeDir, fileName);
-        return {
-          name: `windows-bridge/${fileName}`,
-          content: fs.readFileSync(filePath),
-        };
-      });
-      const zipBuffer = buildZipBuffer(entries);
-      res.setHeader("Content-Type", "application/zip");
-      res.setHeader(
-        "Content-Disposition",
-        'attachment; filename="zoya-windows-bridge.zip"'
-      );
-      res.setHeader("Cache-Control", "no-store");
-      res.send(zipBuffer);
-    } catch (err) {
-      console.error("[windows-bridge/download] error:", err);
-      res.status(500).json({ error: "Failed to package Windows bridge files." });
-    }
+  app.get("/api/tools", (_req, res) => {
+    res.json({
+      ok: true,
+      count: toolDeclarations.length,
+      tools: getPublicToolManifest(),
+    });
   });
+
+  app.get("/api/diagnostics", (_req, res) => {
+    res.json({
+      ok: true,
+      model: LIVE_MODEL,
+      liveConnections: wsConnections.stats(),
+      ...getDiagnosticsSnapshot(),
+    });
+  });
+
+  app.get(
+    "/api/windows-bridge/download",
+    createRateLimitMiddleware(downloadRateLimiter, "download"),
+    (_req, res) => {
+      try {
+        const bridgeDir = path.resolve(__dirname, "windows-bridge");
+        const entries = BRIDGE_EXPORT_FILES.map((fileName) => {
+          const filePath = path.join(bridgeDir, fileName);
+          return {
+            name: `windows-bridge/${fileName}`,
+            content: fs.readFileSync(filePath),
+          };
+        });
+        const zipBuffer = buildZipBuffer(entries);
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="zoya-windows-bridge.zip"'
+        );
+        res.setHeader("Cache-Control", "no-store");
+        res.send(zipBuffer);
+      } catch (err) {
+        emitLog("error", "bridge.download", "zip_package_failed", {
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+        res.status(500).json({ error: "Failed to package Windows bridge files." });
+      }
+    }
+  );
 
   if (process.env.NODE_ENV === "production") {
     const distDir = path.resolve(__dirname, "dist");
@@ -972,19 +458,60 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-    if (url.pathname === "/live") {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit("connection", ws, req);
+    if (url.pathname !== "/live") return;
+
+    const originHeader =
+      typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    const fwdHost =
+      typeof req.headers["x-forwarded-host"] === "string"
+        ? req.headers["x-forwarded-host"]
+        : undefined;
+    if (!isAllowedWsOrigin(originHeader, req.headers.host, fwdHost)) {
+      emitLog("warn", "ws.guard", "origin_rejected", {
+        meta: { origin: originHeader },
       });
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
     }
+
+    const clientKey = extractClientKey(req);
+    const rate = wsUpgradeRateLimiter.check(`ws:${clientKey}`);
+    if (!rate.allowed) {
+      emitLog("warn", "ws.guard", "rate_limited", { meta: { clientKey } });
+      socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
   });
 
   wss.on("connection", async (clientWs, req) => {
+    const traceId = createTraceId();
+    const clientKey = extractClientKey(req);
+
+    if (!wsConnections.acquire(clientKey)) {
+      emitLog("warn", "ws.guard", "connection_cap_exceeded", {
+        traceId,
+        meta: { clientKey },
+      });
+      sendJson(clientWs, {
+        type: "error",
+        message: "Too many active voice sessions. Please close an existing tab and retry.",
+      });
+      clientWs.close(1013, "Too many connections");
+      return;
+    }
+
     if (!process.env.GEMINI_API_KEY) {
+      wsConnections.release(clientKey);
       sendJson(clientWs, {
         type: "error",
         message: "GEMINI_API_KEY is missing. Please add it in Settings > Secrets.",
@@ -992,6 +519,8 @@ async function startServer() {
       clientWs.close(1011, "Missing API key");
       return;
     }
+
+    emitLog("info", "ws.live", "session_connected", { traceId });
 
     const reqUrl = new URL(req.url ?? "/live", `http://${req.headers.host ?? "localhost"}`);
     const requestedVoice = reqUrl.searchParams.get("voice") ?? "Aoede";
@@ -1090,17 +619,22 @@ async function startServer() {
         }
       } else if (msg.type === "user_text" && typeof msg.text === "string" && msg.text.trim()) {
         try {
+          const cleanText = sanitizePlainText(msg.text, 500);
+          if (!cleanText) return;
           liveSession.sendClientContent({
             turns: [
               {
                 role: "user",
-                parts: [{ text: msg.text.trim().slice(0, 500) }],
+                parts: [{ text: cleanText }],
               },
             ],
             turnComplete: true,
           });
         } catch (err) {
-          console.warn("[user_text forward skipped]", err);
+          emitLog("warn", "ws.live", "user_text_forward_skipped", {
+            traceId,
+            meta: { error: err instanceof Error ? err.message : String(err) },
+          });
         }
       }
     };
@@ -1131,8 +665,10 @@ async function startServer() {
 
     clientWs.on("close", () => {
       isClientClosed = true;
+      wsConnections.release(clientKey);
       resolveInit?.();
       resolveSetup?.();
+      emitLog("info", "ws.live", "session_closed", { traceId });
       try {
         liveSession?.close();
       } catch {
@@ -1233,11 +769,36 @@ async function startServer() {
               }> = [];
 
               for (const call of functionCalls) {
-                if (call.name === "lookupLiveInfo") {
-                  const args = (call.args ?? {}) as Record<string, unknown>;
-                  const query = typeof args.query === "string" ? args.query : "";
+                const callName = call.name ?? "unknown";
+                const validation = validateToolCall(callName, call.args ?? {});
+                if (!validation.ok) {
+                  emitLog("warn", "tool.registry", "validation_rejected", {
+                    traceId,
+                    meta: { tool: callName, error: validation.error },
+                  });
+                  if (!isClientClosed && liveSession) {
+                    liveSession.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: callName,
+                          response: {
+                            success: false,
+                            error: validation.error || "Invalid tool arguments.",
+                          },
+                        },
+                      ],
+                    });
+                  }
+                  continue;
+                }
+
+                const safeArgs = validation.parsedArgs ?? {};
+                if (callName === "lookupLiveInfo") {
+                  const query = typeof safeArgs.query === "string" ? safeArgs.query : "";
                   const category =
-                    typeof args.category === "string" ? args.category : "fact";
+                    typeof safeArgs.category === "string" ? safeArgs.category : "fact";
+                  const startedAt = Date.now();
 
                   void (async () => {
                     try {
@@ -1247,17 +808,23 @@ async function startServer() {
                         localTimeIso,
                         timeZone
                       );
+                      recordMetric("tool.lookupLiveInfo", Date.now() - startedAt, true);
+                      emitLog("info", "tool.lookupLiveInfo", "ok", {
+                        traceId,
+                        durationMs: Date.now() - startedAt,
+                        meta: { category, sourceCount: result.sources.length },
+                      });
                       if (isClientClosed || !liveSession) return;
                       liveSession.sendToolResponse({
                         functionResponses: [
                           {
                             id: call.id,
-                            name: call.name,
+                            name: callName,
                             response: {
                               success: true,
                               query,
                               category,
-                              summary: result.summary,
+                              summary: wrapUntrustedContent("google_search", result.summary, 2000),
                               sources: result.sources,
                             },
                           },
@@ -1271,13 +838,18 @@ async function startServer() {
                         sources: result.sources,
                       });
                     } catch (err) {
-                      console.error("[lookupLiveInfo error]", err);
+                      recordMetric("tool.lookupLiveInfo", Date.now() - startedAt, false);
+                      emitLog("error", "tool.lookupLiveInfo", "failed", {
+                        traceId,
+                        durationMs: Date.now() - startedAt,
+                        meta: { error: err instanceof Error ? err.message : String(err) },
+                      });
                       if (isClientClosed || !liveSession) return;
                       liveSession.sendToolResponse({
                         functionResponses: [
                           {
                             id: call.id,
-                            name: call.name,
+                            name: callName,
                             response: {
                               success: false,
                               error: "Live web lookup was temporarily unavailable.",
@@ -1288,10 +860,14 @@ async function startServer() {
                     }
                   })();
                 } else {
+                  emitLog("info", "tool.dispatch", "client_call", {
+                    traceId,
+                    meta: { tool: callName, riskTier: validation.riskTier },
+                  });
                   clientCalls.push({
                     id: call.id,
-                    name: call.name ?? "unknown",
-                    args: (call.args ?? {}) as Record<string, unknown>,
+                    name: callName,
+                    args: safeArgs,
                   });
                 }
               }

@@ -29,5 +29,9 @@
     "%USERPROFILE%\\Downloads",
     "%USERPROFILE%\\Pictures",
     "%USERPROFILE%\\Projects"
+  ],
+  "allowed_origins": [
+    "https://ais-dev-pqmn3mwnroeuyycnntn4ye-1036882581342.asia-southeast1.run.app",
+    "https://ais-pre-pqmn3mwnroeuyycnntn4ye-1036882581342.asia-southeast1.run.app"
   ]
 }
