@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="assets/zoya-logo.png" width="160" alt="Zoya AI Logo" />
+<img src="Zoya AI Neon Voice Assistant Avatar" width="160" alt="Zoya AI Logo" />
 
 ### Your Voice. Your Assistant. Your Intelligent Companion.
 
