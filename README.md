@@ -345,7 +345,7 @@ Add screenshots or demo GIFs here as the interface evolves.
 
 <!-- Replace these placeholders with actual screenshots when available. -->
 
-<img src="assets/zoya-dashboard.png" width="85%" alt="Zoya AI Dashboard Preview" />
+<img src="dashboard.png" width="85%" alt="Zoya AI Dashboard Preview" />
 
 <sub>Zoya AI — Main Interface Preview</sub>
 
